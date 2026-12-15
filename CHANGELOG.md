@@ -5,6 +5,15 @@ All notable changes to TwelveTake REAPER MCP are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.15.0] - unreleased
+
+### Added
+- **Extensions.** `REAPER_MCP_EXTENSIONS` lists Python files, or folders of them, that add their own
+  tools to this server with a `register(mcp)` function, so a client sees REAPER control and those
+  tools as one server. An extension can also add to the server instructions. One that fails to load
+  is reported on stderr and leaves nothing behind; the REAPER tools still work. See "Extensions" in
+  the README.
+
 ## [1.14.2] - 2026-12-14
 
 **This release needs the 1.14.2 bridge. After you update, run

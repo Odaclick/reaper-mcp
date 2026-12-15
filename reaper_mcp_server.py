@@ -17,6 +17,7 @@ import os
 import asyncio
 import contextvars
 import functools
+import importlib.util
 import inspect
 import json
 import math
@@ -4999,6 +5000,89 @@ def access_summary() -> list:
     return lines
 
 
+# --- Extensions ---
+#
+# REAPER_MCP_EXTENSIONS lists Python files (or folders of them) that add their own tools to this
+# server, so a project can offer REAPER control and its own tools as ONE server in the client.
+# Each file defines register(mcp), which receives the FastMCP instance, and may define
+# INSTRUCTIONS, a string appended to the server instructions. Extension tools are the
+# extension's own: they are not wrapped in undo steps or the folder limits above.
+# A file that fails to load is reported on stderr and leaves nothing behind; every other tool
+# still works.
+
+def parse_extension_paths(raw: Optional[str]) -> list:
+    """Files named by REAPER_MCP_EXTENSIONS, in order. A folder stands for its *.py files,
+    sorted by name, skipping those that start with '_'."""
+    if raw is None:
+        return []
+    paths = []
+    for entry in raw.split(os.pathsep):
+        entry = entry.strip()
+        if not entry:
+            continue
+        path = Path(entry).expanduser()
+        if path.is_dir():
+            paths.extend(sorted(p for p in path.glob("*.py") if not p.name.startswith("_")))
+        else:
+            paths.append(path)
+    return paths
+
+
+def load_extension(path: Path, server, number: int) -> list:
+    """Import one extension file and call its register(server). Returns the tool names it added."""
+    if not path.is_absolute():
+        raise ValueError("not a full path")
+    if not path.is_file():
+        raise FileNotFoundError("no such file")
+    name = f"reaper_mcp_extension_{number}_" + re.sub(r"\W", "_", path.stem)
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError("not a Python file")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    register = getattr(module, "register", None)
+    if not callable(register):
+        raise AttributeError("it defines no register(mcp) function")
+    before = {tool.name for tool in server._tool_manager.list_tools()}
+    register(server)
+    extra = getattr(module, "INSTRUCTIONS", None)
+    if isinstance(extra, str) and extra.strip():
+        low = server._mcp_server
+        low.instructions = ((low.instructions or "") + "\n\n" + extra.strip()).strip()
+    return sorted({tool.name for tool in server._tool_manager.list_tools()} - before)
+
+
+def load_extensions(paths: list, server=None) -> tuple:
+    """Load each extension in turn. Returns (loaded, failed): loaded is a list of
+    (path, tool names), failed a list of (path, reason). Never raises: a broken extension
+    must not take the REAPER tools down with it."""
+    server = server or mcp
+    manager = server._tool_manager
+    loaded, failed = [], []
+    for number, path in enumerate(paths, 1):
+        before = {tool.name for tool in manager.list_tools()}
+        instructions = server._mcp_server.instructions
+        try:
+            loaded.append((str(path), load_extension(Path(path), server, number)))
+        except BaseException as error:
+            if isinstance(error, KeyboardInterrupt):
+                raise
+            for name in {tool.name for tool in manager.list_tools()} - before:
+                manager.remove_tool(name)
+            server._mcp_server.instructions = instructions
+            for name in [m for m in sys.modules if m.startswith(f"reaper_mcp_extension_{number}_")]:
+                del sys.modules[name]
+            failed.append((str(path), f"{type(error).__name__}: {error}"))
+    return loaded, failed
+
+
+def extension_summary(loaded: list, failed: list) -> list:
+    lines = [f"extension: {path} adds " + (", ".join(names) or "no tools") for path, names in loaded]
+    lines += [f"extension: error: {path} was not loaded: {reason}" for path, reason in failed]
+    return lines
+
+
 # --- MAIN ---
 
 BRIDGE_SCRIPT_NAME = "reaper_mcp_bridge.lua"
@@ -5048,6 +5132,8 @@ Environment:
   REAPER_MCP_DISABLED_TOOLS
                           Comma-separated tool names the server does not offer
                           (default: none).
+  REAPER_MCP_EXTENSIONS   Python files, or folders of them, separated by {os.pathsep!r},
+                          that add their own tools with register(mcp) (default: none).
 """
 
 
@@ -5266,6 +5352,7 @@ def report_reload(result: dict, target: Path, autostart: bool) -> None:
 
 def main():
     """Entry point for the MCP server."""
+    global DISABLED_TOOLS_REMOVED, DISABLED_TOOLS_UNKNOWN
     argv = sys.argv[1:]
 
     if argv and argv[0] in ("--install-bridge", "install-bridge"):
@@ -5310,9 +5397,14 @@ def main():
         print(f"swept {swept} orphaned bridge response file(s) from {BRIDGE_DIR}",
               file=sys.stderr)
 
+    loaded, failed = load_extensions(parse_extension_paths(os.getenv("REAPER_MCP_EXTENSIONS")))
+    if loaded:
+        removed, DISABLED_TOOLS_UNKNOWN = remove_disabled_tools(DISABLED_TOOLS_UNKNOWN)
+        DISABLED_TOOLS_REMOVED = DISABLED_TOOLS_REMOVED + removed
+
     print(f"twelvetake-reaper-mcp {__version__} | bridge dir: {BRIDGE_DIR}",
           file=sys.stderr)
-    for line in access_summary():
+    for line in access_summary() + extension_summary(loaded, failed):
         print(line, file=sys.stderr)
     mcp.run()
 

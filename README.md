@@ -325,6 +325,37 @@ operating system sandbox: REAPER itself, and anything else on the computer, can 
 every file the user account can. For a hard boundary, also run REAPER under a user account that
 can see only the approved folders.
 
+## Extensions
+
+To serve your own tools from this same server, so the assistant can chain them with the REAPER
+tools (for example, make an audio file and then `insert_audio_file` it), write a Python file with
+a `register(mcp)` function and list it in `REAPER_MCP_EXTENSIONS`. Separate several files with `;`
+on Windows and `:` on macOS and Linux. A folder stands for the `.py` files in it whose names do
+not start with `_`.
+
+```python
+# my_tools.py
+INSTRUCTIONS = "Optional. Added to the server instructions, e.g. how to chain these tools."
+
+def register(mcp):
+    @mcp.tool()
+    def make_sound(prompt: str) -> str:
+        """Make a sound and return the full path of its file."""
+        ...
+```
+
+```json
+"env": {
+  "REAPER_MCP_EXTENSIONS": "/Users/studio/reaper-extensions/my_tools.py"
+}
+```
+
+`mcp` is the server's FastMCP instance. Extension tools run in the server's process with the user's
+permissions, so load only code you trust. They are not undo steps and the folder limits above do
+not apply to them. An extension that fails to load is reported in the server log, with the reason,
+and nothing it registered stays; every other tool still works. The startup log lists the tools
+each extension added.
+
 ## Quick Start Examples
 
 ### Basic Track Operations
@@ -775,6 +806,7 @@ Third-party plugins use their full name as shown in REAPER's FX browser.
 | `REAPER_MCP_ALLOW_UNSAVED` | `1` | With folder limits on, `0` refuses work on a project that has never been saved. |
 | `REAPER_MCP_ALLOW_ACTIONS` | `0` | With folder limits on, `1` allows `run_action` and `run_action_by_name`. |
 | `REAPER_MCP_DISABLED_TOOLS` | unset (none) | Comma-separated tool names the server does not offer. |
+| `REAPER_MCP_EXTENSIONS` | unset (none) | Python files, or folders of them, that add their own tools. See [Extensions](#extensions). |
 | `REAPER_MCP_DEBUG` | unset | Set to `1` before launching REAPER to see the bridge's start message and a console line for every call |
 
 ## Contributing
